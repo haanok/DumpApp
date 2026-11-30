@@ -23,6 +23,41 @@ enum DebugPreview {
             print("wrote \(name)")
         }
 
+        // Menu bar icon sheet: large on the left, then real size (2× pixels) on light and dark bars.
+        do {
+            let sheet = NSImage(size: NSSize(width: 420, height: 160), flipped: false) { r in
+                NSColor(white: 0.5, alpha: 1).setFill(); r.fill()
+                for (i, (bg, fg)) in [(NSColor(white: 0.93, alpha: 1), NSColor.black), (NSColor(white: 0.12, alpha: 1), NSColor.white)].enumerated() {
+                    let big = NSRect(x: 10 + CGFloat(i) * 150, y: 10, width: 140, height: 140)
+                    bg.setFill(); big.fill()
+                    let bar = NSRect(x: 320, y: 90 - CGFloat(i) * 60, width: 90, height: 44)
+                    bg.setFill(); bar.fill()
+                    for (rect, scale) in [(big.insetBy(dx: 14, dy: 14), CGFloat(112) / 18), (NSRect(x: bar.midX - 9, y: bar.midY - 9, width: 18, height: 18), 1)] {
+                        guard let ctx = NSGraphicsContext.current?.cgContext else { continue }
+                        ctx.saveGState()
+                        ctx.translateBy(x: rect.minX, y: rect.minY)
+                        ctx.scaleBy(x: scale, y: scale)
+                        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                        StatusIcon.draw(in: ctx)
+                        ctx.setBlendMode(.sourceIn)          // tint like a template image
+                        ctx.setFillColor(fg.cgColor)
+                        ctx.fill(CGRect(x: 0, y: 0, width: 18, height: 18))
+                        ctx.endTransparencyLayer()
+                        ctx.restoreGState()
+                    }
+                }
+                return true
+            }
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 840, pixelsHigh: 320, bitsPerSample: 8, samplesPerPixel: 4,
+                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            rep.size = sheet.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            sheet.draw(in: NSRect(origin: .zero, size: sheet.size))
+            NSGraphicsContext.restoreGraphicsState()
+            write(rep.cgImage, "status-icon.png")
+        }
+
         // Missing SF Symbols would render as blank buttons.
         let symbols = Tool.allCases.map(\.symbol) + [
             "arrow.uturn.backward", "arrow.uturn.forward", "text.viewfinder", "wand.and.stars", "slider.horizontal.3",
