@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>Snapr</string>
+	<string>DumpApp</string>
 	<key>CFBundleExecutable</key>
-	<string>Snapr</string>
+	<string>DumpApp</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIconName</key>
@@ -13,7 +13,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>local.snapr</string>
 	<key>CFBundleName</key>
-	<string>Snapr</string>
+	<string>DumpApp</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -27,8 +27,8 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Snapr records your microphone only when you turn on microphone narration for screen recordings.</string>
+	<string>DumpApp records your microphone only when you turn on microphone narration for screen recordings.</string>
 	<key>NSScreenCaptureUsageDescription</key>
-	<string>Snapr needs screen recording access to take screenshots.</string>
+	<string>DumpApp needs screen recording access to take screenshots.</string>
 </dict>
 </plist>

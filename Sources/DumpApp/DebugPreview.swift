@@ -1,7 +1,7 @@
 #if DEBUG
 import AppKit
 
-/// Debug builds only: `Snapr --preview <input.png> <outDir>` renders the editor with sample
+/// Debug builds only: `DumpApp --preview <input.png> <outDir>` renders the editor with sample
 /// annotations, the flattened export, Beautify, and a scroll-stitch self-test — no screen
 /// recording permission needed. Used to check the look and the core logic.
 @MainActor

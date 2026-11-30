@@ -9,7 +9,7 @@ final class PreferencesWindowController: NSWindowController {
     private init() {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 680),
                               styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.title = "Snapr Settings"
+        window.title = "DumpApp Settings"
         window.titlebarAppearsTransparent = true
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = Neon.bgTop
@@ -82,7 +82,7 @@ final class PreferencesWindowController: NSWindowController {
         row("Then", popup(AfterCapture.allCases.map(\.title), selected: AfterCapture.allCases.firstIndex(of: Prefs.afterCapture) ?? 0, #selector(afterChanged(_:))))
         row("", check("Play capture sound", Prefs.playSound, #selector(soundToggled(_:))))
         row("", check("Snap to windows in area capture", Prefs.windowSnap, #selector(snapToggled(_:))))
-        row("", check("Launch Snapr at login", SMAppService.mainApp.status == .enabled, #selector(loginToggled(_:))))
+        row("", check("Launch DumpApp at login", SMAppService.mainApp.status == .enabled, #selector(loginToggled(_:))))
 
         header("Output")
         row("Format", popup(ImageFormat.allCases.map(\.title), selected: ImageFormat.allCases.firstIndex(of: Prefs.imageFormat) ?? 0, #selector(formatChanged(_:))))

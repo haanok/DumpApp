@@ -59,13 +59,13 @@ enum Storage {
         }
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else {
-            throw NSError(domain: "Snapr", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not encode \(type.preferredFilenameExtension ?? "image")."])
+            throw NSError(domain: "DumpApp", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not encode \(type.preferredFilenameExtension ?? "image")."])
         }
         var props: [CFString: Any] = [:]
         if type != .png { props[kCGImageDestinationLossyCompressionQuality] = Prefs.quality }
         CGImageDestinationAddImage(dest, output, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "Snapr", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not encode the image."])
+            throw NSError(domain: "DumpApp", code: 2, userInfo: [NSLocalizedDescriptionKey: "Could not encode the image."])
         }
         try (data as Data).write(to: url, options: .atomic)
     }

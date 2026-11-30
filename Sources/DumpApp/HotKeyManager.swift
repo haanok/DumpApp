@@ -22,7 +22,7 @@ final class HotKeyManager {
         let status = RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), hotKeyID,
                                          GetApplicationEventTarget(), 0, &ref)
         guard status == noErr, let ref else {
-            NSLog("Snapr: failed to register hotkey %d (status %d)", keyCode, status)
+            NSLog("DumpApp: failed to register hotkey %d (status %d)", keyCode, status)
             return false
         }
         refs.append(ref)

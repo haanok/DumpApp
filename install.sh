@@ -1,11 +1,11 @@
 #!/bin/zsh
-# Snapr installer.
+# DumpApp installer.
 #
 #   ./install.sh               build, sign, install to ~/Applications and launch
 #   ./install.sh --no-run      same, without launching
 #   ./install.sh --reset-permission
-#                              also clear Snapr's Screen Recording entry so macOS asks once, fresh
-#   ./install.sh --uninstall   quit and remove Snapr, its permission entry and signing keychain
+#                              also clear DumpApp's Screen Recording entry so macOS asks once, fresh
+#   ./install.sh --uninstall   quit and remove DumpApp, its permission entry and signing keychain
 #                              (your screenshots are kept)
 #
 # Why the signing step matters: macOS ties the Screen Recording permission to the app's
@@ -15,10 +15,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# The bundle ID keeps its original value: macOS ties the Screen Recording permission and the
+# saved settings to it, so changing it would reset both.
 BUNDLE_ID=local.snapr
-IDENTITY="Snapr Dev"
-DEST="$HOME/Applications/Snapr.app"
-SUPPORT="$HOME/Library/Application Support/Snapr"
+IDENTITY="DumpApp Dev"
+LEGACY_IDENTITY="Snapr Dev"          # certificate made before the rename; reused so the permission sticks
+DEST="$HOME/Applications/DumpApp.app"
+LEGACY_APP="$HOME/Applications/Snapr.app"
+SUPPORT="$HOME/Library/Application Support/DumpApp"
 KEYCHAIN="$SUPPORT/signing.keychain-db"
 KEYCHAIN_PW_FILE="$SUPPORT/signing.pw"
 
@@ -38,14 +42,15 @@ note() { print -P "  %F{cyan}$1%f"; }
 
 quit_running() {
     osascript -e "tell application id \"$BUNDLE_ID\" to quit" >/dev/null 2>&1 || true
-    for _ in {1..20}; do pgrep -x Snapr >/dev/null || return 0; sleep 0.1; done
+    for _ in {1..20}; do pgrep -xq "DumpApp|Snapr" || return 0; sleep 0.1; done
+    pkill -x DumpApp 2>/dev/null || true
     pkill -x Snapr 2>/dev/null || true
 }
 
 if (( UNINSTALL )); then
-    step "Uninstalling Snapr"
+    step "Uninstalling DumpApp"
     quit_running
-    rm -rf "$DEST"
+    rm -rf "$DEST" "$LEGACY_APP"
     tccutil reset ScreenCapture "$BUNDLE_ID" >/dev/null 2>&1 || true
     [[ -f "$KEYCHAIN" ]] && security delete-keychain "$KEYCHAIN" 2>/dev/null || true
     rm -rf "$SUPPORT"
@@ -56,9 +61,12 @@ if (( UNINSTALL )); then
 fi
 
 # ── 1. Signing identity ────────────────────────────────────────────────────────
-# Use an existing "Snapr Dev" identity (e.g. from the old make-signing-cert.sh), otherwise
+# Use an existing identity (the pre-rename "Snapr Dev" first, so the permission is kept), otherwise
 # create one in a private keychain that is only used for this, not your login keychain.
 SIGN_ARGS=()
+if security find-identity -p codesigning | grep -q "\"$LEGACY_IDENTITY\""; then
+    IDENTITY="$LEGACY_IDENTITY"
+fi
 if security find-identity -p codesigning | grep -q "\"$IDENTITY\""; then
     SIGN_ARGS=(--sign "$IDENTITY")
 else
@@ -75,14 +83,14 @@ else
             -addext "extendedKeyUsage=critical,codeSigning" \
             -keyout "$TMP/key.pem" -out "$TMP/cert.pem" 2>/dev/null
         /usr/bin/openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" \
-            -name "$IDENTITY" -out "$TMP/cert.p12" -passout pass:snapr 2>/dev/null
+            -name "$IDENTITY" -out "$TMP/cert.p12" -passout pass:dumpapp 2>/dev/null
         security create-keychain -p "$(<"$KEYCHAIN_PW_FILE")" "$KEYCHAIN"
         security set-keychain-settings "$KEYCHAIN"          # never auto-lock
         security unlock-keychain -p "$(<"$KEYCHAIN_PW_FILE")" "$KEYCHAIN"
-        security import "$TMP/cert.p12" -k "$KEYCHAIN" -P snapr -T /usr/bin/codesign >/dev/null
+        security import "$TMP/cert.p12" -k "$KEYCHAIN" -P dumpapp -T /usr/bin/codesign >/dev/null
         security set-key-partition-list -S apple-tool:,apple:,codesign: -s \
             -k "$(<"$KEYCHAIN_PW_FILE")" "$KEYCHAIN" >/dev/null
-        note "Stored in ${SUPPORT/#$HOME/~} (used only to sign Snapr)."
+        note "Stored in ${SUPPORT/#$HOME/~} (used only to sign DumpApp)."
     fi
     security unlock-keychain -p "$(<"$KEYCHAIN_PW_FILE")" "$KEYCHAIN"
     SIGN_ARGS=(--sign "$IDENTITY" --keychain "$KEYCHAIN")
@@ -93,10 +101,10 @@ step "Building"
 swift build -c release 2>&1 | grep -E "error|warning:|Compiling|Build complete" || true
 [[ ${pipestatus[1]} -eq 0 ]] || { echo "Build failed."; exit 1; }
 
-APP=build/Snapr.app
+APP=build/DumpApp.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp .build/release/Snapr "$APP/Contents/MacOS/Snapr"
+cp .build/release/DumpApp "$APP/Contents/MacOS/DumpApp"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
@@ -110,7 +118,9 @@ NEW_REQ=$(codesign -d -r- "$APP" 2>/dev/null | sed -n 's/^designated => //p')
 # the existing Screen Recording entry belongs to that old signature: it can show as "on"
 # in System Settings while macOS keeps asking. Clear it once so the next grant sticks.
 OLD_REQ=""
-[[ -d "$DEST" ]] && OLD_REQ=$(codesign -d -r- "$DEST" 2>/dev/null | sed -n 's/^designated => //p') || true
+INSTALLED="$DEST"
+[[ -d "$INSTALLED" ]] || INSTALLED="$LEGACY_APP"   # first install after the rename: compare with Snapr.app
+[[ -d "$INSTALLED" ]] && OLD_REQ=$(codesign -d -r- "$INSTALLED" 2>/dev/null | sed -n 's/^designated => //p') || true
 if (( RESET )) || [[ "$OLD_REQ" != "$NEW_REQ" ]]; then
     tccutil reset ScreenCapture "$BUNDLE_ID" >/dev/null 2>&1 || true
     PERMISSION_RESET=1
@@ -124,6 +134,8 @@ quit_running
 mkdir -p "${DEST:h}"
 rm -rf "$DEST"
 ditto "$APP" "$DEST"
+# Remove the pre-rename copy so there are never two apps with the same bundle ID.
+if [[ -d "$LEGACY_APP" ]]; then rm -rf "$LEGACY_APP"; note "Removed the old Snapr.app"; fi
 
 if (( RUN )); then
     step "Launching"
@@ -133,7 +145,7 @@ fi
 echo
 if (( PERMISSION_RESET )); then
     note "Screen Recording: macOS will ask once on your first capture (⌘⇧1 / ⌘⇧2)."
-    note "Turn Snapr on, then choose \"Quit & Reopen\" when asked. Later rebuilds keep the permission."
+    note "Turn DumpApp on, then choose \"Quit & Reopen\" when asked. Later rebuilds keep the permission."
 else
     note "Screen Recording permission kept from the previous install."
 fi

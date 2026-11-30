@@ -19,14 +19,14 @@ enum Swatch {
 enum AppTheme: String, CaseIterable {
     case neon, midnight
 
-    static let didChange = Notification.Name("SnaprThemeDidChange")
+    static let didChange = Notification.Name("DumpAppThemeDidChange")
 
     var title: String { self == .neon ? "Neon Vice" : "Midnight" }
 
     static var current: AppTheme {
         get {
             #if DEBUG
-            if let forced = ProcessInfo.processInfo.environment["SNAPR_THEME"].flatMap(AppTheme.init(rawValue:)) { return forced }
+            if let forced = ProcessInfo.processInfo.environment["DUMPAPP_THEME"].flatMap(AppTheme.init(rawValue:)) { return forced }
             #endif
             return AppTheme(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .neon
         }

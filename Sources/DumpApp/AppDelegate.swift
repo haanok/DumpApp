@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let failed = hotkeys.filter { !HotKeyManager.shared.register(keyCode: $0.0, modifiers: mods, handler: $0.2) }.map(\.1)
         if !failed.isEmpty {
             alert("Some shortcuts are unavailable",
-                  "\(failed.joined(separator: ", ")) is already used by another app. Quit it and relaunch Snapr. Everything is still available from the menu bar icon.")
+                  "\(failed.joined(separator: ", ")) is already used by another app. Quit it and relaunch DumpApp. Everything is still available from the menu bar icon.")
         }
         // No permission request at launch: macOS asks on the first capture (ScreenCaptureKit
         // triggers it), and captureFailed() explains what to do if access is missing.
@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Snapr")
+        statusItem.button?.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "DumpApp")
         menu.delegate = self
         statusItem.menu = menu
     }
@@ -93,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         theme.submenu = themes
         menu.addItem(theme)
         add("Settings…", "gearshape", #selector(menuPreferences), ",", mods: [.command])
-        menu.addItem(NSMenuItem(title: "Quit Snapr", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Quit DumpApp", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
 
     @objc private func menuFullscreen() { captureFullscreen(delay: 0.25) }
@@ -286,7 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         } else {
-            button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "Snapr")
+            button.image = NSImage(systemSymbolName: "camera.viewfinder", accessibilityDescription: "DumpApp")
             button.contentTintColor = nil
             button.title = ""
             button.action = nil
@@ -302,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = "Screen capture failed"
-        a.informativeText = "\(error.localizedDescription)\n\nMake sure Snapr is allowed under System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch Snapr."
+        a.informativeText = "\(error.localizedDescription)\n\nMake sure DumpApp is allowed under System Settings → Privacy & Security → Screen & System Audio Recording, then relaunch DumpApp."
         a.addButton(withTitle: "Open Settings")
         a.addButton(withTitle: "Cancel")
         if a.runModal() == .alertFirstButtonReturn,

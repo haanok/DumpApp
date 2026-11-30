@@ -50,9 +50,9 @@ final class RegionCapturer {
     init(screen: NSScreen, rect: NSRect) async throws {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let id = screen.displayID, let display = content.displays.first(where: { $0.displayID == id }) else {
-            throw NSError(domain: "Snapr", code: 10, userInfo: [NSLocalizedDescriptionKey: "Display not found."])
+            throw NSError(domain: "DumpApp", code: 10, userInfo: [NSLocalizedDescriptionKey: "Display not found."])
         }
-        // Leave Snapr's own windows (controls, frame) out of the frames.
+        // Leave DumpApp's own windows (controls, frame) out of the frames.
         let own = content.applications.filter { $0.bundleIdentifier == Bundle.main.bundleIdentifier }
         filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
         let scale = screen.backingScaleFactor

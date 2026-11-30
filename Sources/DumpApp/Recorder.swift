@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     static let shared = Recorder()
 
-    private let queue = DispatchQueue(label: "snapr.recorder")
+    private let queue = DispatchQueue(label: "dumpapp.recorder")
     private var stream: SCStream?
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
@@ -25,7 +25,7 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
         guard !isRecording else { return }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let id = screen.displayID, let display = content.displays.first(where: { $0.displayID == id }) else {
-            throw NSError(domain: "Snapr", code: 20, userInfo: [NSLocalizedDescriptionKey: "Display not found."])
+            throw NSError(domain: "DumpApp", code: 20, userInfo: [NSLocalizedDescriptionKey: "Display not found."])
         }
         let scale = screen.backingScaleFactor
         let fps = max(5, Prefs.recordFPS)
@@ -196,7 +196,7 @@ enum GIFExporter {
         let out = video.deletingPathExtension().appendingPathExtension("gif")
         let count = max(1, Int(duration * Double(fps)))
         guard let dest = CGImageDestinationCreateWithURL(out as CFURL, UTType.gif.identifier as CFString, count, nil) else {
-            throw NSError(domain: "Snapr", code: 21, userInfo: [NSLocalizedDescriptionKey: "Could not create GIF."])
+            throw NSError(domain: "DumpApp", code: 21, userInfo: [NSLocalizedDescriptionKey: "Could not create GIF."])
         }
         CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
         let frame = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / Double(fps)]] as CFDictionary
@@ -206,7 +206,7 @@ enum GIFExporter {
             CGImageDestinationAddImage(dest, img, frame)
         }
         guard CGImageDestinationFinalize(dest) else {
-            throw NSError(domain: "Snapr", code: 22, userInfo: [NSLocalizedDescriptionKey: "Could not write GIF."])
+            throw NSError(domain: "DumpApp", code: 22, userInfo: [NSLocalizedDescriptionKey: "Could not write GIF."])
         }
         return out
     }
