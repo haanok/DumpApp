@@ -6,6 +6,10 @@
 	<string>Snapr</string>
 	<key>CFBundleExecutable</key>
 	<string>Snapr</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.snapr</string>
 	<key>CFBundleName</key>

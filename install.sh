@@ -98,6 +98,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Snapr "$APP/Contents/MacOS/Snapr"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 step "Signing as \"$IDENTITY\""
 codesign --force "${SIGN_ARGS[@]}" --identifier "$BUNDLE_ID" "$APP" 2>/dev/null
