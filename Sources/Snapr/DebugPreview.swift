@@ -1,0 +1,117 @@
+#if DEBUG
+import AppKit
+
+/// Debug builds only: `Snapr --preview <input.png> <outDir>` renders the editor with sample
+/// annotations, the flattened export, Beautify, and a scroll-stitch self-test — no screen
+/// recording permission needed. Used to check the look and the core logic.
+@MainActor
+enum DebugPreview {
+    static func runIfRequested() -> Bool {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--preview"), args.count > i + 2 else { return false }
+        let input = URL(fileURLWithPath: args[i + 1])
+        let out = URL(fileURLWithPath: args[i + 2], isDirectory: true)
+        guard let src = Storage.loadImage(input) else { print("could not read \(input.path)"); return true }
+        try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        let s: CGFloat = 2
+        let W = CGFloat(src.width), H = CGFloat(src.height)
+
+        func write(_ img: CGImage?, _ name: String) {
+            guard let img else { print("FAILED \(name)"); return }
+            let data = Storage.pngData(img)
+            try? data?.write(to: out.appendingPathComponent(name))
+            print("wrote \(name)")
+        }
+
+        // Missing SF Symbols would render as blank buttons.
+        let symbols = Tool.allCases.map(\.symbol) + [
+            "arrow.uturn.backward", "arrow.uturn.forward", "text.viewfinder", "wand.and.stars", "slider.horizontal.3",
+            "photo.artframe", "pin", "doc.on.doc", "square.and.arrow.down", "arrow.right", "arrow.left.and.right",
+            "chevron.right", "arrowshape.right.fill", "square", "square.lefthalf.filled", "square.fill", "circle",
+            "circle.lefthalf.filled", "circle.fill", "square.grid.3x3.fill", "drop.fill", "circle.dashed", "bold",
+            "character.textbox", "trash", "pencil.tip.crop.circle", "folder", "xmark", "rectangle.dashed", "macwindow",
+            "arrow.up.and.down.text.horizontal", "record.circle", "timer", "clock.arrow.circlepath", "photo", "gearshape",
+            "stop.circle.fill", "camera.viewfinder", "eyedropper", "checkmark.shield.fill", "film.fill",
+        ]
+        let missing = symbols.filter { NSImage(systemSymbolName: $0, accessibilityDescription: nil) == nil }
+        print(missing.isEmpty ? "all symbols present" : "MISSING SYMBOLS: \(missing)")
+
+        // Editor with one of every annotation.
+        let editor = EditorWindowController(image: src, scale: s, fileURL: out.appendingPathComponent("unused.png"))
+        func add(_ kind: Annotation.Kind, _ pts: [CGPoint], _ f: (inout Annotation) -> Void = { _ in }) {
+            editor.beginChange()
+            var a = editor.makeAnnotation(kind, points: pts)
+            f(&a)
+            editor.insertLive(a)
+            editor.finishLive()
+        }
+        add(.arrow, [CGPoint(x: W * 0.12, y: H * 0.20), CGPoint(x: W * 0.30, y: H * 0.42)])
+        add(.arrow, [CGPoint(x: W * 0.80, y: H * 0.08), CGPoint(x: W * 0.62, y: H * 0.26)]) { $0.arrowStyle = .thick; $0.color = Neon.cyan }
+        add(.rect, [CGPoint(x: W * 0.205, y: H * 0.205), CGPoint(x: W * 0.395, y: H * 0.385)]) { $0.color = Neon.lime }
+        add(.ellipse, [CGPoint(x: W * 0.56, y: H * 0.52), CGPoint(x: W * 0.80, y: H * 0.66)]) { $0.fill = .both; $0.color = Neon.yellow }
+        add(.neon, [CGPoint(x: W * 0.395, y: H * 0.205), CGPoint(x: W * 0.585, y: H * 0.385)]) { $0.color = Neon.pink }
+        add(.censor, [CGPoint(x: W * 0.20, y: H * 0.70), CGPoint(x: W * 0.48, y: H * 0.78)])
+        add(.marker, (0..<20).map { CGPoint(x: W * 0.21 + CGFloat($0) * W * 0.012, y: H * 0.437) }) { $0.color = Neon.yellow }
+        add(.pencil, (0..<30).map { CGPoint(x: W * 0.62 + CGFloat($0) * 8, y: H * 0.82 + sin(CGFloat($0) / 3) * 20) }) { $0.color = Neon.purple }
+        add(.measure, [CGPoint(x: W * 0.21, y: H * 0.15), CGPoint(x: W * 0.39, y: H * 0.15)]) { $0.color = Neon.cyan }
+        add(.loupe, [CGPoint(x: W * 0.88, y: H * 0.45), CGPoint(x: W * 0.88 + 120, y: H * 0.45)])
+        var t = editor.makeAnnotation(.text, points: [CGPoint(x: W * 0.62, y: H * 0.72)])
+        t.text = "Look here!"
+        t.textBackground = true
+        t.color = Neon.pink
+        editor.beginChange(); editor.insertLive(t); editor.finishLive()
+        editor.setTool(.number)
+        editor.placeAnnotation(at: CGPoint(x: W * 0.20, y: H * 0.20))
+        editor.placeAnnotation(at: CGPoint(x: W * 0.395, y: H * 0.20))
+        editor.setTool(.stamp)
+        editor.placeAnnotation(at: CGPoint(x: W * 0.93, y: H * 0.12))
+        // Simulated freehand drags through the real mouse handlers (this used to crash).
+        if let window = editor.window {
+            window.contentView?.layoutSubtreeIfNeeded()
+            let canvas = editor.canvas
+            for tool in [Tool.pencil, .marker] {
+                editor.setTool(tool)
+                let before = editor.doc.annotations.count
+                let r = canvas.convert(canvas.imageRect, to: nil)
+                func event(_ type: NSEvent.EventType, _ i: Int) -> NSEvent {
+                    let p = NSPoint(x: r.minX + r.width * (0.15 + CGFloat(i) * 0.02), y: r.minY + r.height * (0.12 + sin(CGFloat(i) / 2) * 0.03))
+                    return NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                }
+                canvas.mouseDown(with: event(.leftMouseDown, 0))
+                for i in 1...25 { canvas.mouseDragged(with: event(.leftMouseDragged, i)) }
+                canvas.mouseUp(with: event(.leftMouseUp, 25))
+                let added = editor.doc.annotations.count - before
+                let pts = editor.doc.annotations.last?.points.count ?? 0
+                print("simulated \(tool) drag: \(added == 1 && pts > 10 ? "OK" : "FAILED") (\(pts) points)")
+            }
+        }
+        editor.setTool(.select)
+        editor.select(editor.doc.annotations[3].id)
+
+        if let view = editor.window?.contentView {
+            view.layoutSubtreeIfNeeded()
+            if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+                view.cacheDisplay(in: view.bounds, to: rep)
+                write(rep.cgImage, "editor-ui.png")
+            }
+        }
+        let flat = editor.flattened()
+        write(flat, "flattened.png")
+        write(ImageOps.beautify(flat, style: ImageOps.BeautifyStyle(gradient: 0, padding: 64, radius: 14, shadow: true, windowFrame: true), scale: s), "beautify.png")
+        write(ImageOps.enhance(src, region: CGRect(x: W * 0.4, y: H * 0.2, width: W * 0.2, height: H * 0.2), scale: s,
+                               glow: Neon.pink.cgColor, rim: Neon.cyan.cgColor), "enhance.png")
+        write(ImageOps.adjust(src, .noir), "adjust-noir.png")
+
+        // Scroll stitching self-test: two overlapping windows into a tall image.
+        let frameH = Int(H * 0.5)
+        for shift in [0, 37, 180, 400] {
+            guard let a = src.cropping(to: CGRect(x: 0, y: 100, width: src.width, height: frameH)),
+                  let b = src.cropping(to: CGRect(x: 0, y: 100 + shift, width: src.width, height: frameH)) else { continue }
+            let found = ScrollStitcher.offset(previous: a, next: b)
+            print("stitch shift \(shift): found \(found) \(found == shift ? "OK" : "MISMATCH")")
+        }
+        return true
+    }
+}
+#endif

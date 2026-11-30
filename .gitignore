@@ -1,0 +1,41 @@
+# Swift Package Manager / build output
+.build/
+build/
+.swiftpm/
+*.o
+*.dSYM/
+
+# Xcode (if the package is ever opened in Xcode)
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+
+# macOS clutter
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Code signing material and secrets: never commit
+*.p12
+*.pem
+*.key
+*.cer
+*.keychain
+*.keychain-db
+*.mobileprovision
+*.provisionprofile
+signing.pw
+.env
+.env.*
+
+# Editor and tool state
+.vscode/
+.idea/
+*.swp
+.claude/settings.local.json
+
+# Local test output
+*.mp4
+*.mov
