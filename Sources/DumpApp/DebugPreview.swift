@@ -101,7 +101,9 @@ enum DebugPreview {
         editor.setTool(.stamp)
         editor.placeAnnotation(at: CGPoint(x: W * 0.93, y: H * 0.12))
         // Simulated freehand drags through the real mouse handlers (this used to crash).
-        if let window = editor.window {
+        // DUMPAPP_SHOWCASE=1 skips them to render a clean README screenshot.
+        let showcase = ProcessInfo.processInfo.environment["DUMPAPP_SHOWCASE"] != nil
+        if !showcase, let window = editor.window {
             window.contentView?.layoutSubtreeIfNeeded()
             let canvas = editor.canvas
             for tool in [Tool.pencil, .marker] {
@@ -126,9 +128,17 @@ enum DebugPreview {
 
         if let view = editor.window?.contentView {
             view.layoutSubtreeIfNeeded()
-            if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            // Always render at 2× so screenshots are crisp regardless of the current display.
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * 2), pixelsHigh: Int(view.bounds.height * 2),
+                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                rep.size = view.bounds.size
                 view.cacheDisplay(in: view.bounds, to: rep)
                 write(rep.cgImage, "editor-ui.png")
+                if showcase, let ui = rep.cgImage {
+                    let style = ImageOps.BeautifyStyle(gradient: 0, padding: 44, radius: 14, shadow: true, windowFrame: true)
+                    write(ImageOps.beautify(ui, style: style, scale: 2), "showcase.png")
+                }
             }
         }
         let flat = editor.flattened()
