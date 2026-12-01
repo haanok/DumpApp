@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import AVFoundation
 
 /// Debug builds only: `DumpApp --preview <input.png> <outDir>` renders the editor with sample
 /// annotations, the flattened export, Beautify, and a scroll-stitch self-test — no screen
@@ -13,6 +14,10 @@ enum DebugPreview {
         let out = URL(fileURLWithPath: args[i + 2], isDirectory: true)
         guard let src = Storage.loadImage(input) else { print("could not read \(input.path)"); return true }
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+        if ProcessInfo.processInfo.environment["DUMPAPP_MEDIA_TEST"] != nil {
+            runMediaTest(out: out)
+            return true
+        }
         let s: CGFloat = 2
         let W = CGFloat(src.width), H = CGFloat(src.height)
 
@@ -157,6 +162,141 @@ enum DebugPreview {
             print("stitch shift \(shift): found \(found) \(found == shift ? "OK" : "MISMATCH")")
         }
         return true
+    }
+
+    // MARK: Media editors self-test
+
+    private final class Flag: @unchecked Sendable { var done = false }
+
+    private static func spin(until done: () -> Bool, timeout: Double = 60) {
+        let end = Date().addingTimeInterval(timeout)
+        while !done() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    }
+
+    private static func wait<T>(_ op: @escaping @MainActor () async throws -> T) throws -> T {
+        var result: Result<T, Error>?
+        Task { @MainActor in
+            do { result = .success(try await op()) } catch { result = .failure(error) }
+        }
+        spin(until: { result != nil })
+        guard let r = result else { throw NSError(domain: "DumpApp", code: 99, userInfo: [NSLocalizedDescriptionKey: "timed out"]) }
+        return try r.get()
+    }
+
+    private static func check(_ ok: Bool, _ what: String) { print("media: \(what): \(ok ? "OK" : "FAILED")") }
+
+    /// 3 s test clip: color changes each second, a moving bar and the frame number.
+    private static func makeTestVideo(_ url: URL, seconds: Int = 3, fps: Int = 30) throws {
+        try? FileManager.default.removeItem(at: url)
+        let w = 640, h = 400
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: w, kCVPixelBufferHeightKey as String: h,
+        ])
+        writer.add(input)
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        let colors: [NSColor] = [Swatch.pink, Swatch.cyan, Swatch.lime, Swatch.yellow]
+        for i in 0..<(seconds * fps) {
+            while !input.isReadyForMoreMediaData { usleep(1000) }
+            var buffer: CVPixelBuffer?
+            guard let pool = adaptor.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let pb = buffer else { continue }
+            CVPixelBufferLockBaseAddress(pb, [])
+            if let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pb), width: w, height: h, bitsPerComponent: 8,
+                                   bytesPerRow: CVPixelBufferGetBytesPerRow(pb), space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+                ctx.setFillColor(colors[(i / fps) % colors.count].cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                ctx.setFillColor(CGColor(gray: 0, alpha: 0.85))
+                ctx.fill(CGRect(x: CGFloat(i % fps) / CGFloat(fps) * CGFloat(w - 60), y: 40, width: 60, height: 40))
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                ("Frame \(i)" as NSString).draw(at: NSPoint(x: 40, y: 200), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 64), .foregroundColor: NSColor.black])
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            CVPixelBufferUnlockBaseAddress(pb, [])
+            adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps)))
+        }
+        input.markAsFinished()
+        let flag = Flag()
+        writer.finishWriting { flag.done = true }
+        spin(until: { flag.done })
+    }
+
+    private static func render(_ window: NSWindow?, _ name: String, to out: URL) {
+        guard let view = window?.contentView else { return }
+        view.layoutSubtreeIfNeeded()
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * 2), pixelsHigh: Int(view.bounds.height * 2),
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+        rep.size = view.bounds.size
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? Storage.pngData(rep.cgImage!)?.write(to: out.appendingPathComponent(name))
+        print("wrote \(name)")
+    }
+
+    static func runMediaTest(out: URL) {
+        // Edit math.
+        let e = VideoEdit(segments: [VideoSegment(start: 0, end: 1), VideoSegment(start: 2, end: 3)], speed: 2)
+        check(abs(e.outputDuration - 1) < 1e-9, "output duration with a cut and 2x speed")
+        check(abs((e.outputTime(forSource: 2.5) ?? -1) - 0.75) < 1e-9, "source → output time")
+        check(abs(e.sourceTime(forOutput: 0.75) - 2.5) < 1e-9, "output → source time")
+        check(e.outputTime(forSource: 1.5) == nil && e.nearestKept(1.5) == 2, "cut-out time snaps to the next part")
+
+        do {
+            let video = out.appendingPathComponent("test-clip.mp4")
+            try makeTestVideo(video)
+            let asset = AVURLAsset(url: video)
+            let source = try wait { try await asset.load(.duration).seconds }
+            check(abs(source - 3) < 0.1, "test clip is 3 s (\(String(format: "%.2f", source)) s)")
+            guard let track = try wait({ try await asset.loadTracks(withMediaType: .video).first }) else { check(false, "video track"); return }
+
+            for (edit, expected, name) in [
+                (VideoEdit(segments: [VideoSegment(start: 0, end: 1), VideoSegment(start: 2, end: 3)]), 2.0, "cut middle second"),
+                (VideoEdit(segments: [VideoSegment(start: 0, end: 3)], speed: 2), 1.5, "2x speed"),
+                (VideoEdit(segments: [VideoSegment(start: 0.5, end: 2.5)], speed: 0.5), 4.0, "trim + 0.5x speed"),
+            ] {
+                guard let comp = VideoEditorWindowController.makeComposition(video: track, audio: [], transform: .identity, edit: edit) else { check(false, name); continue }
+                let url = out.appendingPathComponent("export-\(name.replacingOccurrences(of: " ", with: "-")).mp4")
+                try? FileManager.default.removeItem(at: url)
+                try wait { try await VideoEditorWindowController.exportVideo(comp, to: url) }
+                let d = try wait { try await AVURLAsset(url: url).load(.duration).seconds }
+                check(abs(d - expected) < 0.15, "MP4 export, \(name): \(String(format: "%.2f", d)) s (expected \(expected))")
+            }
+
+            // GIF from an edited composition, then the GIF document round trip.
+            let comp = VideoEditorWindowController.makeComposition(video: track, audio: [], transform: .identity,
+                                                                   edit: VideoEdit(segments: [VideoSegment(start: 0, end: 1), VideoSegment(start: 2, end: 3)]))!
+            let gifURL = out.appendingPathComponent("test.gif")
+            try? FileManager.default.removeItem(at: gifURL)
+            try wait { try await GIFExporter.export(comp, fps: 10, maxWidth: 320, to: gifURL) }
+            guard var doc = GIFDoc.load(gifURL) else { check(false, "GIF loads"); return }
+            check(doc.frames.count == 20 && doc.frames[0].width == 320, "GIF export: \(doc.frames.count) frames, \(doc.frames[0].width) px wide")
+            doc.delays[0] = 0.5
+            doc.loopCount = 1
+            let small = out.appendingPathComponent("test-small.gif")
+            try doc.write(to: small, maxWidth: 160)
+            let back = GIFDoc.load(small)
+            check(back?.frames.first?.width == 160 && abs((back?.delays.first ?? 0) - 0.5) < 0.011 && back?.loopCount == 1,
+                  "GIF save keeps delays and loop, resizes to 160 px")
+
+            // Editor windows.
+            let studio = VideoEditorWindowController.open(video)
+            spin(until: { false }, timeout: 2.5)
+            render(studio.window, "studio-ui.png", to: out)
+            studio.window?.close()
+            if let gifEditor = GIFEditorWindowController.open(gifURL) {
+                spin(until: { false }, timeout: 0.6)
+                render(gifEditor.window, "gif-editor-ui.png", to: out)
+                gifEditor.window?.close()
+            } else {
+                check(false, "GIF editor opens")
+            }
+        } catch {
+            print("media: FAILED with \(error.localizedDescription)")
+        }
     }
 }
 #endif

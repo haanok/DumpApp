@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var menu = NSMenu()
     private var editors: [EditorWindowController] = []
+    private var mediaEditors: [NSWindowController] = []
     private var areaSelection: AreaSelectionController?
     private var scrollSession: ScrollCaptureSession?
     private var capturing = false
@@ -79,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add("History…", "clock.arrow.circlepath", #selector(menuHistory), "8")
         add("Open Image…", "photo", #selector(menuOpenImage), "o", mods: [.command])
+        add("Edit Recording…", "film", #selector(menuOpenRecording), "e", mods: [.command])
         add("Open Screenshots Folder", "folder", #selector(openFolder))
         menu.addItem(.separator())
         let theme = NSMenuItem(title: "Theme", action: nil, keyEquivalent: "")
@@ -127,6 +129,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url, let img = Storage.loadImage(url) else { return }
         openEditor(image: img, scale: NSScreen.main?.backingScaleFactor ?? 2, url: url)
+    }
+
+    @objc private func menuOpenRecording() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .gif]
+        panel.directoryURL = Storage.folder
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openRecording(url)
+    }
+
+    // MARK: Media editors
+
+    /// Opens a recording in the GIF editor (.gif) or the video Studio (everything else).
+    func openRecording(_ url: URL) {
+        if url.pathExtension.lowercased() == "gif" {
+            guard let c = GIFEditorWindowController.open(url) else {
+                alert("Couldn't open GIF", url.lastPathComponent)
+                return
+            }
+            track(c)
+        } else {
+            track(VideoEditorWindowController.open(url))
+        }
+    }
+
+    func openGIFEditor(doc: GIFDoc, url: URL) {
+        let c = GIFEditorWindowController(doc: doc, url: url, dirty: true)
+        c.present()
+        track(c)
+    }
+
+    private func track(_ c: NSWindowController) {
+        mediaEditors.append(c)
+        if let v = c as? VideoEditorWindowController {
+            v.onClose = { [weak self] closed in self?.mediaEditors.removeAll { $0 === closed } }
+        } else if let g = c as? GIFEditorWindowController {
+            g.onClose = { [weak self] closed in self?.mediaEditors.removeAll { $0 === closed } }
+        }
     }
 
     // MARK: Capture
@@ -260,10 +301,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         guard let url else { HUD.show("Nothing was recorded", symbol: "exclamationmark.triangle.fill"); return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([url as NSURL])
-        HUD.show("Saved \(url.lastPathComponent) · file copied", symbol: "film.fill", duration: 2.4)
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        HUD.show("Saved \(url.lastPathComponent)", symbol: "film.fill", duration: 2.0)
+        openRecording(url)
     }
 
     private func setRecordingUI(_ on: Bool) {

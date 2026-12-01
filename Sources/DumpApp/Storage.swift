@@ -41,6 +41,19 @@ enum Storage {
     static func newFileURL() -> URL { uniqueURL(prefix: "Screenshot", ext: Prefs.imageFormat.ext) }
     static func newRecordingURL(ext: String) -> URL { uniqueURL(prefix: "Recording", ext: ext) }
 
+    /// "<name><suffix>.<ext>" next to `url`, numbered if it already exists.
+    static func sibling(of url: URL, suffix: String, ext: String) -> URL {
+        let dir = url.deletingLastPathComponent()
+        let base = url.deletingPathExtension().lastPathComponent
+        var out = dir.appendingPathComponent("\(base)\(suffix).\(ext)")
+        var n = 2
+        while FileManager.default.fileExists(atPath: out.path) {
+            out = dir.appendingPathComponent("\(base)\(suffix) \(n).\(ext)")
+            n += 1
+        }
+        return out
+    }
+
     static func pngData(_ image: CGImage) -> Data? {
         NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
     }

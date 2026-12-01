@@ -11,7 +11,7 @@
 ## Features
 
 - **Capture** a full screen, an area or a window, plus scrolling, delayed and text (OCR) capture
-- **Record** the screen to MP4 or GIF, with audio and click highlights
+- **Record** the screen to MP4 or GIF, then cut, trim and change speed on a timeline, or edit GIFs frame by frame
 - **Annotate** with arrows, shapes, text, steps, censor, spotlight, magnifier, measure and more, all editable
 - **Polish** with crop, filters, Beautify backgrounds and auto-redaction of personal info
 - **Share** by copying, saving, pinning to the screen or dragging the floating thumbnail

@@ -181,33 +181,55 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
     }
 }
 
-/// MP4 → looping GIF.
+/// Video → GIF, shared by the recorder, the video Studio and the GIF editor.
 enum GIFExporter {
-    static func export(_ video: URL, fps: Int, maxWidth: CGFloat = 960) async throws -> URL {
-        let asset = AVURLAsset(url: video)
+    /// Frames sampled from `asset` at `fps`. `maxWidth` 0 keeps the original size.
+    static func frames(from asset: AVAsset, fps: Int, maxWidth: CGFloat) async throws -> [CGImage] {
         let duration = try await asset.load(.duration).seconds
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: maxWidth, height: maxWidth * 4)
+        if maxWidth > 0 { gen.maximumSize = CGSize(width: maxWidth, height: maxWidth * 4) }
         let tol = CMTime(value: 1, timescale: 120)
         gen.requestedTimeToleranceBefore = tol
         gen.requestedTimeToleranceAfter = tol
-
-        let out = video.deletingPathExtension().appendingPathExtension("gif")
         let count = max(1, Int(duration * Double(fps)))
-        guard let dest = CGImageDestinationCreateWithURL(out as CFURL, UTType.gif.identifier as CFString, count, nil) else {
+        var frames: [CGImage] = []
+        frames.reserveCapacity(count)
+        for i in 0..<count {
+            let t = CMTime(seconds: min(Double(i) / Double(fps), max(0, duration - 0.001)), preferredTimescale: 600)
+            let (img, _) = try await gen.image(at: t)
+            frames.append(img)
+        }
+        return frames
+    }
+
+    /// Writes an animated GIF. `loopCount` 0 loops forever.
+    static func write(_ frames: [CGImage], delays: [Double], loopCount: Int = 0, to url: URL) throws {
+        guard !frames.isEmpty,
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, frames.count, nil) else {
             throw NSError(domain: "DumpApp", code: 21, userInfo: [NSLocalizedDescriptionKey: "Could not create GIF."])
         }
-        CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-        let frame = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / Double(fps)]] as CFDictionary
-        for i in 0..<count {
-            let t = CMTime(seconds: Double(i) / Double(fps), preferredTimescale: 600)
-            let (img, _) = try await gen.image(at: t)
-            CGImageDestinationAddImage(dest, img, frame)
+        CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: loopCount]] as CFDictionary)
+        for (i, img) in frames.enumerated() {
+            let d = i < delays.count ? delays[i] : 0.1
+            let props = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: d, kCGImagePropertyGIFUnclampedDelayTime: d]] as CFDictionary
+            CGImageDestinationAddImage(dest, img, props)
         }
         guard CGImageDestinationFinalize(dest) else {
             throw NSError(domain: "DumpApp", code: 22, userInfo: [NSLocalizedDescriptionKey: "Could not write GIF."])
         }
+    }
+
+    /// Asset → GIF file.
+    static func export(_ asset: AVAsset, fps: Int, maxWidth: CGFloat, loopCount: Int = 0, to url: URL) async throws {
+        let frames = try await frames(from: asset, fps: fps, maxWidth: maxWidth)
+        try write(frames, delays: Array(repeating: 1.0 / Double(fps), count: frames.count), loopCount: loopCount, to: url)
+    }
+
+    /// Recording MP4 → GIF next to it.
+    static func export(_ video: URL, fps: Int, maxWidth: CGFloat = 960) async throws -> URL {
+        let out = video.deletingPathExtension().appendingPathExtension("gif")
+        try await export(AVURLAsset(url: video), fps: fps, maxWidth: maxWidth, to: out)
         return out
     }
 }
