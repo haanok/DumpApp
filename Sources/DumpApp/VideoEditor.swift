@@ -20,6 +20,72 @@ struct ZoomRegion {
     var level: Double { 1 / Double(max(rect.width, 0.01)) }
 }
 
+/// Cinematic camera move for one zoom, as normalized visible rects over time.
+///
+/// - Push in on a smootherstep curve (no jerk at either end), up to 0.9 s.
+/// - Scale moves in log space, so the zoom feels like constant speed rather than accelerating.
+/// - The camera travels straight toward the subject: the visible rect is anchored so the
+///   target's center slides into the middle in step with the zoom.
+/// - While held, a slow extra push (8%) keeps the shot alive; then it eases back out.
+enum ZoomMotion {
+    static let maxRamp = 0.9
+    static let drift = 1.08
+
+    /// smootherstep: zero velocity and acceleration at both ends.
+    static func ease(_ t: Double) -> Double {
+        let x = min(max(t, 0), 1)
+        return x * x * x * (x * (x * 6 - 15) + 10)
+    }
+
+    /// Visible rect when zoomed by `k` toward `target` (k = 1: whole frame; k = target level: target).
+    static func rect(level k: Double, toward target: CGRect) -> CGRect {
+        let full = 1.0
+        let goal = Double(target.width)
+        let w = 1 / k
+        // Anchored travel: how far along the way from full frame to the target this width is.
+        let f = goal < full ? min(max((full - w) / (full - goal), 0), 1) : 0   // past the target: stay centered on it
+        let cx = 0.5 + (Double(target.midX) - 0.5) * f
+        let cy = 0.5 + (Double(target.midY) - 0.5) * f
+        var x = cx - w / 2, y = cy - w / 2
+        x = min(max(x, 0), 1 - w)
+        y = min(max(y, 0), 1 - w)
+        return CGRect(x: x, y: y, width: w, height: w)
+    }
+
+    static func keyframes(start: Double, end: Double, target: CGRect, fps: Double) -> [(time: Double, rect: CGRect)] {
+        let len = end - start
+        guard len > 0.05 else { return [] }
+        let ramp = min(maxRamp, len * 0.3)
+        let level = 1 / max(Double(target.width), 0.01)
+        let peak = min(level * drift, 12)
+        let logLevel = log(level), logPeak = log(peak)
+        var keys: [(Double, CGRect)] = []
+        let rampSteps = max(6, Int((ramp * fps).rounded()))
+
+        // In: 1 → level, eased, in log space.
+        for i in 0...rampSteps {
+            let u = Double(i) / Double(rampSteps)
+            keys.append((start + ramp * u, rect(level: exp(logLevel * ease(u)), toward: target)))
+        }
+        // Hold: slow constant-speed drift level → peak.
+        let holdStart = start + ramp, holdEnd = end - ramp
+        if holdEnd > holdStart + 0.01 {
+            let steps = max(2, Int(((holdEnd - holdStart) * 10).rounded()))
+            for i in 1...steps {
+                let u = Double(i) / Double(steps)
+                keys.append((holdStart + (holdEnd - holdStart) * u, rect(level: exp(logLevel + (logPeak - logLevel) * u), toward: target)))
+            }
+        }
+        // Out: peak → 1, eased.
+        let outFrom = holdEnd > holdStart + 0.01 ? logPeak : logLevel
+        for i in 1...rampSteps {
+            let u = Double(i) / Double(rampSteps)
+            keys.append((holdEnd + ramp * u, rect(level: exp(outFrom * (1 - ease(u))), toward: target)))
+        }
+        return keys
+    }
+}
+
 /// Non-destructive video edit: which parts to keep, playback speed, audio on/off, zooms.
 struct VideoEdit {
     var segments: [VideoSegment]
@@ -385,26 +451,29 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         return comp
     }
 
-    /// Zoom animation as transform ramps: ease into each zoom, hold, ease back out.
+    /// Zoom animation: per-frame keyframes from `ZoomMotion`, joined by short linear ramps.
     static func makeVideoComposition(for comp: AVComposition, edit: VideoEdit, renderSize: CGSize,
                                      transform: CGAffineTransform, frameDuration: CMTime) -> AVMutableVideoComposition? {
         let pieces = edit.outputZooms
         guard !pieces.isEmpty, let track = comp.tracks(withMediaType: .video).first else { return nil }
-        func cm(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 600) }
+        func cm(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 6000) }
+        /// Normalized visible rect → transform that fills the frame with it.
+        func fill(_ r: CGRect) -> CGAffineTransform {
+            let k = 1 / max(r.width, 0.01)
+            return transform.concatenating(CGAffineTransform(a: k, b: 0, c: 0, d: k,
+                                                             tx: -r.minX * renderSize.width * k, ty: -r.minY * renderSize.height * k))
+        }
+        let fps = max(1, 1 / max(frameDuration.seconds, 1.0 / 120))
+        let total = comp.duration.seconds
         let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
         layer.setTransform(transform, at: .zero)
         for p in pieces {
-            let len = p.end - p.start
-            let ramp = min(0.45, len / 3)
-            let r = p.rect
-            let k = 1 / max(r.width, 0.01)
-            let zoom = CGAffineTransform(a: k, b: 0, c: 0, d: k,
-                                         tx: -r.minX * renderSize.width * k, ty: -r.minY * renderSize.height * k)
-            let zoomed = transform.concatenating(zoom)
-            layer.setTransformRamp(fromStart: transform, toEnd: zoomed, timeRange: CMTimeRange(start: cm(p.start), duration: cm(ramp)))
-            layer.setTransform(zoomed, at: cm(p.start + ramp))
-            layer.setTransformRamp(fromStart: zoomed, toEnd: transform, timeRange: CMTimeRange(start: cm(p.end - ramp), duration: cm(ramp)))
-            layer.setTransform(transform, at: cm(p.end))
+            let keys = ZoomMotion.keyframes(start: p.start, end: min(p.end, total), target: p.rect, fps: fps)
+            for (a, b) in zip(keys, keys.dropFirst()) where b.time > a.time {
+                layer.setTransformRamp(fromStart: fill(a.rect), toEnd: fill(b.rect),
+                                       timeRange: CMTimeRange(start: cm(a.time), end: cm(b.time)))
+            }
+            layer.setTransform(transform, at: cm(min(p.end, total)))
         }
         let instruction = AVMutableVideoCompositionInstruction()
         instruction.timeRange = CMTimeRange(start: .zero, duration: comp.duration)

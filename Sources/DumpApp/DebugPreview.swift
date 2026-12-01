@@ -340,15 +340,57 @@ enum DebugPreview {
                 let ga = gray(a), gb = gray(b)
                 return zip(ga, gb).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(ga.count)
             }
-            let src = try frame(video, 1.75), zoomed = try frame(zoomURL, 1.75), outside = try frame(zoomURL, 0.5)
-            let quarter = src.cropping(to: CGRect(x: 0, y: 0, width: src.width / 2, height: src.height / 2))!
-            let dZoom = diff(zoomed, quarter), dFull = diff(zoomed, src), dOutside = diff(outside, try frame(video, 0.5))
+            // Compare the exported frame with the rect the motion should show at that moment.
+            let sampleT = 1.75
+            let zkeys = ZoomMotion.keyframes(start: 1, end: 2.5, target: CGRect(x: 0, y: 0, width: 0.5, height: 0.5), fps: 30)
+            let k1 = zkeys.lastIndex { $0.time <= sampleT } ?? 0
+            let k2 = min(k1 + 1, zkeys.count - 1)
+            let span = max(zkeys[k2].time - zkeys[k1].time, 1e-9)
+            let u = CGFloat(min(max((sampleT - zkeys[k1].time) / span, 0), 1))
+            let ra = zkeys[k1].rect, rb = zkeys[k2].rect
+            let expected = CGRect(x: ra.minX + (rb.minX - ra.minX) * u, y: ra.minY + (rb.minY - ra.minY) * u,
+                                  width: ra.width + (rb.width - ra.width) * u, height: ra.height + (rb.height - ra.height) * u)
+            let src = try frame(video, sampleT), zoomed = try frame(zoomURL, sampleT), outside = try frame(zoomURL, 0.5)
+            let W = CGFloat(src.width), H = CGFloat(src.height)
+            let crop = src.cropping(to: CGRect(x: expected.minX * W, y: expected.minY * H, width: expected.width * W, height: expected.height * H).integral)!
+            let dZoom = diff(zoomed, crop), dFull = diff(zoomed, src), dOutside = diff(outside, try frame(video, 0.5))
             try? Storage.pngData(zoomed)?.write(to: out.appendingPathComponent("zoom-frame.png"))
-            try? Storage.pngData(src)?.write(to: out.appendingPathComponent("zoom-source.png"))
             // Video compression alone gives a baseline difference (dOutside); the zoomed frame must be
-            // about as close to the enlarged quarter as that, and far from the unzoomed frame.
+            // about as close to the expected crop as that, and far from the unzoomed frame.
             check(dZoom < dOutside * 1.5 + 2 && dFull > dZoom * 2,
-                  String(format: "zoomed export shows the top-left quarter (diff %.1f vs full %.1f, outside zoom %.1f)", dZoom, dFull, dOutside))
+                  String(format: "zoomed export matches the expected %.2f× crop (diff %.1f vs full %.1f, outside zoom %.1f)",
+                         1 / expected.width, dZoom, dFull, dOutside))
+
+            // Cinematic motion: eased start/end, steady log-scale speed, anchored on the subject.
+            let target = CGRect(x: 0.1, y: 0.2, width: 0.4, height: 0.4)
+            let keys = ZoomMotion.keyframes(start: 0, end: 4, target: target, fps: 30)
+            let rampSteps = keys.firstIndex { $0.time >= ZoomMotion.maxRamp - 1e-9 } ?? 0
+            let widths = keys.map { Double($0.rect.width) }
+            let first = keys.first!.rect, atHold = keys[rampSteps].rect, last = keys.last!.rect
+            check(abs(first.width - 1) < 1e-6 && abs(last.width - 1) < 1e-6 && abs(first.minX) < 1e-6, "zoom starts and ends on the full frame")
+            check(abs(atHold.width - target.width) < 1e-6 && abs(atHold.midX - target.midX) < 1e-6 && abs(atHold.midY - target.midY) < 1e-6,
+                  "zoom lands exactly on the subject")
+            check(zip(keys, keys.dropFirst()).allSatisfy { $0.time < $1.time }, "keyframe times increase")
+            check(zip(widths.prefix(rampSteps + 1), widths.prefix(rampSteps + 1).dropFirst()).allSatisfy { $0 >= $1 - 1e-12 },
+                  "push-in never reverses")
+            let logW = widths.prefix(rampSteps + 1).map { log($0) }
+            let steps = zip(logW, logW.dropFirst()).map { abs($1 - $0) }
+            let startStep = steps.first!, midStep = steps[steps.count / 2]
+            check(startStep < midStep * 0.05, String(format: "eased start (first step %.4f vs middle %.4f)", startStep, midStep))
+            let holdKeys = keys.filter { $0.time > ZoomMotion.maxRamp && $0.time < 4 - ZoomMotion.maxRamp }
+            check(holdKeys.allSatisfy { abs($0.rect.midX - target.midX) < 1e-6 && abs($0.rect.midY - target.midY) < 1e-6 }
+                  && (holdKeys.last.map { Double($0.rect.width) < Double(target.width) / 1.05 } ?? false),
+                  "hold drifts slowly inward, centered on the subject")
+
+            // Filmstrip of the exported push-in for a visual check.
+            let stripTimes = stride(from: 0.95, through: 1.55, by: 0.1).map { $0 }
+            let stripFrames = try stripTimes.map { try frame(zoomURL, $0) }
+            let thumbW = 200, thumbH = 125
+            if let ctx = CGContext(data: nil, width: thumbW * stripFrames.count, height: thumbH, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                for (i, f) in stripFrames.enumerated() { ctx.draw(f, in: CGRect(x: i * thumbW, y: 0, width: thumbW - 4, height: thumbH)) }
+                if let img = ctx.makeImage() { try? Storage.pngData(img)?.write(to: out.appendingPathComponent("zoom-filmstrip.png")) }
+            }
 
             // Editor windows.
             let studio = VideoEditorWindowController.open(video)
