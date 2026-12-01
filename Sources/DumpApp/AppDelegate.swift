@@ -311,23 +311,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordTimer = nil
         if on {
             statusItem.menu = nil
-            button.image = NSImage(systemSymbolName: "stop.circle.fill", accessibilityDescription: "Stop recording")
-            button.contentTintColor = Neon.pink
+            // A solid pill with white text: readable on any menu bar, wallpaper or theme.
+            button.image = StatusIcon.recordingPill(elapsed: "0:00")
+            button.contentTintColor = nil
+            button.title = ""
+            button.imagePosition = .imageOnly
+            button.toolTip = "Stop recording (⌘⇧9)"
+            button.setAccessibilityLabel("Stop recording")
             button.target = self
             button.action = #selector(stopFromStatusItem)
-            button.imagePosition = .imageLeading
-            button.title = " 0:00"
             recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let start = Recorder.shared.startDate else { return }
                     let s = Int(Date().timeIntervalSince(start))
-                    self?.statusItem.button?.title = String(format: " %d:%02d", s / 60, s % 60)
+                    self?.statusItem.button?.image = StatusIcon.recordingPill(elapsed: String(format: "%d:%02d", s / 60, s % 60))
                 }
             }
         } else {
             button.image = StatusIcon.make()
             button.contentTintColor = nil
             button.title = ""
+            button.toolTip = nil
+            button.setAccessibilityLabel("DumpApp")
             button.action = nil
             statusItem.menu = menu
         }

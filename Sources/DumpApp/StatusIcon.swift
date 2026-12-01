@@ -68,6 +68,34 @@ enum StatusIcon {
         return image
     }
 
+    /// Menu bar indicator while recording: a filled capsule with a white stop square and the
+    /// elapsed time in white. Not a template image, so it keeps its own colors and contrast.
+    static func recordingPill(elapsed: String) -> NSImage {
+        let fill = AppTheme.current == .midnight ? Swatch.red : Swatch.pink
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ]
+        let textSize = (elapsed as NSString).size(withAttributes: attrs)
+        let size = NSSize(width: ceil(textSize.width) + 30, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let pill = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 8.5, yRadius: 8.5)
+            fill.setFill()
+            pill.fill()
+            // Thin dark edge keeps the pill distinct on pink or red wallpapers too.
+            NSColor.black.withAlphaComponent(0.25).setStroke()
+            pill.lineWidth = 1
+            pill.stroke()
+            NSColor.white.setFill()
+            NSBezierPath(roundedRect: NSRect(x: 8, y: rect.midY - 3.5, width: 7, height: 7), xRadius: 1.5, yRadius: 1.5).fill()
+            (elapsed as NSString).draw(at: NSPoint(x: 20, y: rect.midY - textSize.height / 2), withAttributes: attrs)
+            return true
+        }
+        image.isTemplate = false
+        image.accessibilityDescription = "Recording \(elapsed), click to stop"
+        return image
+    }
+
     /// Draws the single-color glyph in the 18 × 18 point space.
     static func draw(in ctx: CGContext) {
         let g = geometry

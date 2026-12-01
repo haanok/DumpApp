@@ -61,6 +61,26 @@ enum DebugPreview {
             sheet.draw(in: NSRect(origin: .zero, size: sheet.size))
             NSGraphicsContext.restoreGraphicsState()
             write(rep.cgImage, "status-icon.png")
+
+            // Recording pill on light, dark and busy (wallpaper-like) menu bars.
+            let pill = StatusIcon.recordingPill(elapsed: "1:07")
+            let bars = NSImage(size: NSSize(width: 360, height: 40), flipped: false) { r in
+                let backs: [NSColor] = [NSColor(white: 0.93, alpha: 1), NSColor(white: 0.1, alpha: 1), Swatch.purple]
+                for (i, c) in backs.enumerated() {
+                    let slot = NSRect(x: CGFloat(i) * 120, y: 0, width: 120, height: 40)
+                    c.setFill(); slot.fill()
+                    pill.draw(in: NSRect(x: slot.midX - pill.size.width / 2, y: slot.midY - 9, width: pill.size.width, height: 18))
+                }
+                return true
+            }
+            let barRep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1080, pixelsHigh: 120, bitsPerSample: 8, samplesPerPixel: 4,
+                                          hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            barRep.size = bars.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: barRep)
+            bars.draw(in: NSRect(origin: .zero, size: bars.size))
+            NSGraphicsContext.restoreGraphicsState()
+            write(barRep.cgImage, "recording-pill.png")
         }
 
         // Missing SF Symbols would render as blank buttons.
