@@ -142,6 +142,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSPopo
             action("pin", "Pin to screen", #selector(pinImage)),
             action("doc.on.doc", "Copy (⌘C)", #selector(copyImage)),
             action("square.and.arrow.down", "Save (⌘S)", #selector(save)),
+            FloatingPill.divider(vertical: false),
+            action("keyboard", "Keyboard shortcuts (?)", #selector(showShortcuts)),
         ] as [NSView] {
             actions.stack.addArrangedSubview(v)
         }
@@ -856,6 +858,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSPopo
         setTool(.select)
         select(a.id)
     }
+
+    @objc func showShortcuts() { ShortcutSheet.toggle(.image, in: window) }
 
     // MARK: Output
 

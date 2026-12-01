@@ -10,11 +10,35 @@ struct VideoSegment {
     func contains(_ t: Double) -> Bool { t >= start && t <= end }
 }
 
-/// Non-destructive video edit: which parts to keep, playback speed, audio on/off.
+/// A "blow up": between `start` and `end` (source seconds) the video zooms into `rect`.
+/// `rect` is normalized (0…1, top-left origin) and square in normalized units, which keeps the
+/// video's aspect ratio. Zoom level = 1 / rect.width.
+struct ZoomRegion {
+    var start: Double
+    var end: Double
+    var rect: CGRect
+    var level: Double { 1 / Double(max(rect.width, 0.01)) }
+}
+
+/// Non-destructive video edit: which parts to keep, playback speed, audio on/off, zooms.
 struct VideoEdit {
     var segments: [VideoSegment]
     var speed: Double = 1
     var muted = false
+    var zooms: [ZoomRegion] = []
+
+    /// Zooms mapped to edited time; a zoom that spans a cut becomes several pieces.
+    var outputZooms: [(start: Double, end: Double, rect: CGRect)] {
+        var out: [(start: Double, end: Double, rect: CGRect)] = []
+        for z in zooms {
+            for s in segments {
+                let a = max(z.start, s.start), b = min(z.end, s.end)
+                guard b - a > 0.05, let oa = outputTime(forSource: a), let ob = outputTime(forSource: b) else { continue }
+                out.append((oa, ob, z.rect))
+            }
+        }
+        return out.sorted { $0.start < $1.start }
+    }
 
     /// Length of the edited video, in seconds.
     var outputDuration: Double { segments.reduce(0) { $0 + $1.duration } / speed }
@@ -68,6 +92,12 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
     private var selected: Int?
     private var playhead = 0.0   // source seconds
     private var composition: AVMutableComposition?
+    private var videoComposition: AVMutableVideoComposition?
+    private var renderSize = CGSize(width: 1920, height: 1080)
+    private var frameDuration = CMTime(value: 1, timescale: 30)
+    private var selectedZoom: Int? { didSet { zoomSelectionChanged(from: oldValue) } }
+    private let zoomOverlay = ZoomOverlayView()
+    private let zoomBar = FloatingPill(orientation: .horizontal)
 
     private let player = AVPlayer()
     private let playerView = AVPlayerView()
@@ -154,6 +184,8 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
             tool("arrow.right.to.line", "Trim start to playhead (I)", #selector(trimStart)),
             tool("arrow.left.to.line", "Trim end to playhead (O)", #selector(trimEnd)),
             FloatingPill.divider(vertical: true),
+            tool("plus.magnifyingglass", "Add zoom at playhead (Z)", #selector(addZoom)),
+            FloatingPill.divider(vertical: true),
         ] + speedButtons + [
             muteButton,
             FloatingPill.divider(vertical: true),
@@ -169,14 +201,30 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
             tool("film.stack", "Edit frames in the GIF editor", #selector(editAsGIF)),
             FloatingPill.divider(vertical: false),
             tool("folder", "Show original in Finder", #selector(reveal)),
+            tool("keyboard", "Keyboard shortcuts (?)", #selector(showShortcuts)),
         ])
         actions.radius = 20
+
+        // Zoom options, shown while a zoom is selected.
+        zoomBar.stack.addArrangedSubview(FloatingPill.label("Zoom"))
+        for level in [1.5, 2.0, 3.0, 4.0] {
+            let b = PillButton(level == 1.5 ? "1.5×" : "\(Int(level))×", accent: Neon.yellow, primary: false, target: self, action: #selector(zoomLevelClicked(_:)))
+            b.tag = Int(level * 10)
+            zoomBar.stack.addArrangedSubview(b)
+        }
+        zoomBar.stack.addArrangedSubview(FloatingPill.divider(vertical: true))
+        let delZoom = ToolButton(symbol: "trash", tip: "Delete zoom (⌫)", target: self, action: #selector(deleteZoom))
+        delZoom.side = 30
+        zoomBar.stack.addArrangedSubview(delZoom)
+        zoomBar.stack.addArrangedSubview(FloatingPill.label("Drag the box on the video to aim"))
+        zoomBar.stack.spacing = 6
+        zoomBar.isHidden = true
 
         let strip = FloatingPill(orientation: .horizontal, views: [timeline])
         strip.radius = 16
         strip.stack.edgeInsets = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
 
-        for v in [backdrop, playerView, dock, actions, strip] as [NSView] {
+        for v in [backdrop, playerView, zoomOverlay, dock, actions, strip, zoomBar] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
@@ -196,7 +244,16 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
             strip.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
             strip.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             strip.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -18),
-            strip.heightAnchor.constraint(equalToConstant: 120),
+            strip.heightAnchor.constraint(equalToConstant: 142),
+
+            zoomBar.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            zoomBar.bottomAnchor.constraint(equalTo: strip.topAnchor, constant: -10),
+            zoomBar.heightAnchor.constraint(equalToConstant: 40),
+
+            zoomOverlay.topAnchor.constraint(equalTo: playerView.topAnchor),
+            zoomOverlay.bottomAnchor.constraint(equalTo: playerView.bottomAnchor),
+            zoomOverlay.leadingAnchor.constraint(equalTo: playerView.leadingAnchor),
+            zoomOverlay.trailingAnchor.constraint(equalTo: playerView.trailingAnchor),
 
             playerView.topAnchor.constraint(equalTo: dock.bottomAnchor, constant: 18),
             playerView.bottomAnchor.constraint(equalTo: strip.topAnchor, constant: -18),
@@ -205,7 +262,31 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         ])
 
         timeline.onSeek = { [weak self] t in self?.seek(toSource: t) }
-        timeline.onSelect = { [weak self] i in self?.selected = i; self?.syncTimeline() }
+        timeline.onSelect = { [weak self] i in
+            self?.selected = i
+            self?.selectedZoom = nil
+            self?.syncTimeline()
+        }
+        timeline.onSelectZoom = { [weak self] i in
+            self?.selected = nil
+            self?.selectedZoom = i
+            self?.syncTimeline()
+        }
+        timeline.onZoomBegan = { [weak self] in self?.pushUndo() }
+        timeline.onZoomChange = { [weak self] i, start, end in
+            guard let self, i < self.edit.zooms.count else { return }
+            self.edit.zooms[i].start = start
+            self.edit.zooms[i].end = end
+            self.syncTimeline()
+        }
+        timeline.onZoomEnded = { [weak self] in self?.rebuild() }
+        zoomOverlay.onBegan = { [weak self] in self?.pushUndo() }
+        zoomOverlay.onChange = { [weak self] rect in
+            guard let self, let i = self.selectedZoom, i < self.edit.zooms.count else { return }
+            self.edit.zooms[i].rect = rect
+            self.updateZoomBar()
+        }
+        zoomOverlay.onEnded = { [weak self] in self?.rebuild() }
         timeline.onTrimBegan = { [weak self] in self?.pushUndo() }
         timeline.onTrim = { [weak self] i, seg in
             guard let self, i < self.edit.segments.count else { return }
@@ -225,9 +306,14 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
             videoTrack = try await asset.loadTracks(withMediaType: .video).first
             audioTracks = try await asset.loadTracks(withMediaType: .audio)
             if let v = videoTrack {
-                let (t, fps) = try await v.load(.preferredTransform, .nominalFrameRate)
+                let (t, fps, size) = try await v.load(.preferredTransform, .nominalFrameRate, .naturalSize)
                 transform = t
-                if fps > 0 { frameStep = 1 / Double(fps) }
+                if fps > 0 {
+                    frameStep = 1 / Double(fps)
+                    frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, fps.rounded())))
+                }
+                let r = CGRect(origin: .zero, size: size).applying(t)
+                renderSize = CGSize(width: abs(r.width), height: abs(r.height))
             }
         } catch {
             NSAlert(error: error).runModal()
@@ -240,6 +326,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         edit = VideoEdit(segments: [VideoSegment(start: 0, end: duration)])
         muteButton.isEnabled = !audioTracks.isEmpty
         timeline.duration = duration
+        zoomOverlay.videoSize = renderSize
         syncTimeline()
         rebuild()
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] time in
@@ -298,14 +385,48 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         return comp
     }
 
+    /// Zoom animation as transform ramps: ease into each zoom, hold, ease back out.
+    static func makeVideoComposition(for comp: AVComposition, edit: VideoEdit, renderSize: CGSize,
+                                     transform: CGAffineTransform, frameDuration: CMTime) -> AVMutableVideoComposition? {
+        let pieces = edit.outputZooms
+        guard !pieces.isEmpty, let track = comp.tracks(withMediaType: .video).first else { return nil }
+        func cm(_ s: Double) -> CMTime { CMTime(seconds: s, preferredTimescale: 600) }
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        layer.setTransform(transform, at: .zero)
+        for p in pieces {
+            let len = p.end - p.start
+            let ramp = min(0.45, len / 3)
+            let r = p.rect
+            let k = 1 / max(r.width, 0.01)
+            let zoom = CGAffineTransform(a: k, b: 0, c: 0, d: k,
+                                         tx: -r.minX * renderSize.width * k, ty: -r.minY * renderSize.height * k)
+            let zoomed = transform.concatenating(zoom)
+            layer.setTransformRamp(fromStart: transform, toEnd: zoomed, timeRange: CMTimeRange(start: cm(p.start), duration: cm(ramp)))
+            layer.setTransform(zoomed, at: cm(p.start + ramp))
+            layer.setTransformRamp(fromStart: zoomed, toEnd: transform, timeRange: CMTimeRange(start: cm(p.end - ramp), duration: cm(ramp)))
+            layer.setTransform(transform, at: cm(p.end))
+        }
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: comp.duration)
+        instruction.layerInstructions = [layer]
+        let vc = AVMutableVideoComposition()
+        vc.renderSize = renderSize
+        vc.frameDuration = frameDuration
+        vc.instructions = [instruction]
+        return vc
+    }
+
     /// Builds the edited composition and loads it into the player.
     private func rebuild() {
         guard let videoTrack,
               let comp = Self.makeComposition(video: videoTrack, audio: audioTracks, transform: transform, edit: edit) else { return }
         composition = comp
+        videoComposition = Self.makeVideoComposition(for: comp, edit: edit, renderSize: renderSize, transform: transform, frameDuration: frameDuration)
         let wasPlaying = player.rate != 0
         let item = AVPlayerItem(asset: comp)
         item.audioTimePitchAlgorithm = .spectral
+        // While a zoom's rectangle is being edited, preview the full frame so the whole picture is visible.
+        if selectedZoom == nil { item.videoComposition = videoComposition }
         player.replaceCurrentItem(with: item)
         seek(toSource: playhead)
         if wasPlaying { player.play() }
@@ -326,6 +447,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         if player.rate != 0 {
             player.pause()
         } else {
+            if selectedZoom != nil { selectedZoom = nil; syncTimeline() }   // play with zooms applied
             if let out = edit.outputTime(forSource: playhead), out >= edit.outputDuration - 0.05 { seek(toSource: 0) }
             player.play()
         }
@@ -366,6 +488,65 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         timeline.segments = edit.segments
         if let s = selected, s >= edit.segments.count { selected = nil }
         timeline.selected = selected
+        if let z = selectedZoom, z >= edit.zooms.count { selectedZoom = nil }
+        timeline.zooms = edit.zooms
+        timeline.selectedZoom = selectedZoom
+        zoomOverlay.rect = selectedZoom.map { edit.zooms[$0].rect }
+    }
+
+    // MARK: Zoom
+
+    @objc private func addZoom() {
+        let length = min(2.5, duration)
+        var start = min(playhead, max(0, duration - length))
+        var end = start + length
+        // Fit into the free space around the playhead without overlapping other zooms.
+        for z in edit.zooms {
+            if z.start <= playhead && playhead < z.end { NSSound.beep(); HUD.show("There is already a zoom here", symbol: "plus.magnifyingglass", in: window); return }
+            if z.start >= playhead { end = min(end, z.start) }
+            if z.end <= playhead { start = max(start, z.end) }
+        }
+        guard end - start >= 0.3 else { NSSound.beep(); return }
+        player.pause()
+        updatePlayButton()
+        let side: CGFloat = 0.5
+        apply { $0.zooms.append(ZoomRegion(start: start, end: end, rect: CGRect(x: 0.25, y: 0.25, width: side, height: side))) }
+        edit.zooms.sort { $0.start < $1.start }
+        selected = nil
+        selectedZoom = edit.zooms.firstIndex { $0.start == start }
+        syncTimeline()
+    }
+
+    @objc private func deleteZoom() {
+        guard let i = selectedZoom else { return }
+        selectedZoom = nil
+        apply { $0.zooms.remove(at: i) }
+    }
+
+    @objc private func zoomLevelClicked(_ sender: PillButton) {
+        guard let i = selectedZoom else { return }
+        let side = CGFloat(10.0 / Double(sender.tag))
+        let old = edit.zooms[i].rect
+        var r = CGRect(x: old.midX - side / 2, y: old.midY - side / 2, width: side, height: side)
+        r.origin.x = min(max(r.minX, 0), 1 - side)
+        r.origin.y = min(max(r.minY, 0), 1 - side)
+        apply { $0.zooms[i].rect = r }
+        updateZoomBar()
+    }
+
+    private func zoomSelectionChanged(from old: Int?) {
+        guard old != selectedZoom else { return }
+        if selectedZoom != nil { player.pause(); updatePlayButton() }
+        zoomBar.isHidden = selectedZoom == nil
+        updateZoomBar()
+        rebuild()   // switches the preview between full frame (editing) and zoomed
+    }
+
+    private func updateZoomBar() {
+        guard let i = selectedZoom, i < edit.zooms.count else { return }
+        let level = Int((edit.zooms[i].level * 10).rounded())
+        for case let b as PillButton in zoomBar.stack.arrangedSubviews { b.isOn = abs(b.tag - level) <= 1 }
+        zoomOverlay.rect = edit.zooms[i].rect
     }
 
     private var currentIndex: Int? {
@@ -455,12 +636,14 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         case ([], "i"): trimStart()
         case ([], "o"): trimEnd()
         case ([], "m"): toggleMute()
+        case ([], "z"): addZoom()
+        case ([], "?"), ([.shift], "?"), ([.shift], "/"): showShortcuts()
         default:
             switch event.keyCode {
-            case 51, 117: deleteSegment()
+            case 51, 117: selectedZoom != nil ? deleteZoom() : deleteSegment()
             case 123: player.pause(); updatePlayButton(); seek(toSource: playhead - (event.modifierFlags.contains(.shift) ? 1 : frameStep))
             case 124: player.pause(); updatePlayButton(); seek(toSource: playhead + (event.modifierFlags.contains(.shift) ? 1 : frameStep))
-            case 53: selected = nil; syncTimeline()
+            case 53: if !ShortcutSheet.dismiss() { selected = nil; selectedZoom = nil; syncTimeline() }
             default: return false
             }
         }
@@ -475,7 +658,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         HUD.show("Exporting MP4…", symbol: "film", in: window)
         Task {
             do {
-                try await Self.exportVideo(comp, to: url)
+                try await Self.exportVideo(comp, videoComposition: videoComposition, to: url)
                 HUD.show("Saved \(url.lastPathComponent)", symbol: "checkmark.circle.fill", in: window)
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {
@@ -484,10 +667,11 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         }
     }
 
-    static func exportVideo(_ asset: AVAsset, to url: URL) async throws {
+    static func exportVideo(_ asset: AVAsset, videoComposition: AVVideoComposition? = nil, to url: URL) async throws {
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
             throw NSError(domain: "DumpApp", code: 30, userInfo: [NSLocalizedDescriptionKey: "Could not start the export."])
         }
+        session.videoComposition = videoComposition
         if #available(macOS 15.0, *) {
             try await session.export(to: url, as: .mp4)
         } else {
@@ -517,7 +701,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         HUD.show("Exporting GIF…", symbol: "photo.stack", in: window)
         Task {
             do {
-                try await GIFExporter.export(comp, fps: fps, maxWidth: maxWidth, loopCount: loopCount, to: url)
+                try await GIFExporter.export(comp, videoComposition: videoComposition, fps: fps, maxWidth: maxWidth, loopCount: loopCount, to: url)
                 HUD.show("Saved \(url.lastPathComponent)", symbol: "checkmark.circle.fill", in: window)
                 NSWorkspace.shared.activateFileViewerSelecting([url])
             } catch {
@@ -535,7 +719,7 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
         let url = Storage.sibling(of: sourceURL, suffix: "", ext: "gif")
         Task {
             do {
-                let frames = try await GIFExporter.frames(from: comp, fps: fps, maxWidth: 960)
+                let frames = try await GIFExporter.frames(from: comp, videoComposition: videoComposition, fps: fps, maxWidth: 960)
                 let doc = GIFDoc(frames: frames, delays: Array(repeating: 1 / Double(fps), count: frames.count))
                 AppDelegate.shared?.openGIFEditor(doc: doc, url: url)
             } catch {
@@ -545,6 +729,8 @@ final class VideoEditorWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @objc private func reveal() { NSWorkspace.shared.activateFileViewerSelecting([sourceURL]) }
+
+    @objc private func showShortcuts() { ShortcutSheet.toggle(.studio, in: window) }
 
     // MARK: NSWindowDelegate
 
@@ -620,7 +806,13 @@ final class TimelineView: NSView {
     var selected: Int? { didSet { needsDisplay = true; window?.invalidateCursorRects(for: self) } }
     var playhead = 0.0 { didSet { needsDisplay = true } }
     var thumbnails: [CGImage] = [] { didSet { needsDisplay = true } }
+    var zooms: [ZoomRegion] = [] { didSet { needsDisplay = true } }
+    var selectedZoom: Int? { didSet { needsDisplay = true } }
 
+    var onSelectZoom: ((Int?) -> Void)?
+    var onZoomBegan: (() -> Void)?
+    var onZoomChange: ((Int, Double, Double) -> Void)?
+    var onZoomEnded: (() -> Void)?
     var onSeek: ((Double) -> Void)?
     var onSelect: ((Int?) -> Void)?
     var onTrimBegan: (() -> Void)?
@@ -628,7 +820,7 @@ final class TimelineView: NSView {
     var onTrimEnded: (() -> Void)?
     var onKey: ((NSEvent) -> Bool)?
 
-    private enum Drag { case none, scrub, trimStart(Int), trimEnd(Int) }
+    private enum Drag { case none, scrub, trimStart(Int), trimEnd(Int), zoomMove(Int, Double), zoomStart(Int), zoomEnd(Int) }
     private var drag = Drag.none
 
     override var isFlipped: Bool { true }
@@ -636,7 +828,9 @@ final class TimelineView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private let pad: CGFloat = 14
-    private var track: CGRect { CGRect(x: pad, y: 30, width: max(1, bounds.width - 2 * pad), height: max(1, bounds.height - 30 - 12)) }
+    private var track: CGRect { CGRect(x: pad, y: 30, width: max(1, bounds.width - 2 * pad), height: max(1, bounds.height - 30 - 34)) }
+    /// Lane under the thumbnails that holds the zoom blocks.
+    private var lane: CGRect { CGRect(x: pad, y: track.maxY + 6, width: track.width, height: 18) }
 
     func x(_ t: Double) -> CGFloat { track.minX + CGFloat(t / max(duration, 0.001)) * track.width }
     func time(_ x: CGFloat) -> Double { min(max(Double((x - track.minX) / track.width) * duration, 0), duration) }
@@ -713,12 +907,35 @@ final class TimelineView: NSView {
             }
         }
 
+        // Zoom lane.
+        let ln = lane
+        NSColor(white: 1, alpha: 0.04).setFill()
+        NSBezierPath(roundedRect: ln, xRadius: 5, yRadius: 5).fill()
+        if zooms.isEmpty {
+            let hint: [NSAttributedString.Key: Any] = [.font: Neon.font(10, .medium), .foregroundColor: Neon.dimText]
+            ("Zooms appear here — press Z to add one at the playhead" as NSString).draw(at: NSPoint(x: ln.minX + 8, y: ln.minY + 3), withAttributes: hint)
+        }
+        for (i, z) in zooms.enumerated() {
+            let r = NSRect(x: x(z.start), y: ln.minY, width: max(6, x(z.end) - x(z.start)), height: ln.height)
+            let path = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5)
+            Neon.yellow.withAlphaComponent(i == selectedZoom ? 1 : 0.8).setFill()
+            path.fill()
+            if i == selectedZoom {
+                path.lineWidth = 2
+                NSColor.white.setStroke()
+                path.stroke()
+            }
+            let label = String(format: "⌕ %.1f×", z.level) as NSString
+            let attrs: [NSAttributedString.Key: Any] = [.font: Neon.font(10, .bold), .foregroundColor: Neon.ink]
+            if r.width > 40 { label.draw(at: NSPoint(x: r.minX + 6, y: r.minY + 2.5), withAttributes: attrs) }
+        }
+
         // Playhead.
         let px = x(playhead)
         NSGraphicsContext.saveGraphicsState()
         Neon.glow(Neon.yellow, radius: 6, alpha: 0.8).set()
         Neon.yellow.setFill()
-        NSRect(x: px - 1, y: 22, width: 2, height: tr.maxY - 22 + 4).fill()
+        NSRect(x: px - 1, y: 22, width: 2, height: lane.maxY - 22 + 2).fill()
         NSBezierPath(ovalIn: NSRect(x: px - 5, y: 16, width: 10, height: 10)).fill()
         NSGraphicsContext.restoreGraphicsState()
     }
@@ -751,6 +968,21 @@ final class TimelineView: NSView {
             if abs(p.x - x(seg.end)) < 9 { drag = .trimEnd(s); onTrimBegan?(); return }
         }
         let t = time(p.x)
+        if p.y >= lane.minY - 2 {
+            if let i = zooms.firstIndex(where: { NSRect(x: x($0.start) - 4, y: lane.minY, width: x($0.end) - x($0.start) + 8, height: lane.height).contains(p) }) {
+                onSelectZoom?(i)
+                onZoomBegan?()
+                let z = zooms[i]
+                if abs(p.x - x(z.start)) < 7 { drag = .zoomStart(i) }
+                else if abs(p.x - x(z.end)) < 7 { drag = .zoomEnd(i) }
+                else { drag = .zoomMove(i, t - z.start) }
+                return
+            }
+            onSelectZoom?(nil)
+            drag = .scrub
+            onSeek?(t)
+            return
+        }
         if p.y >= track.minY {
             onSelect?(segments.firstIndex { $0.contains(t) })
         }
@@ -775,6 +1007,24 @@ final class TimelineView: NSView {
             seg.end = max(min(t, upper), seg.start + 0.1)
             onTrim?(i, seg)
             onSeek?(seg.end)
+        case .zoomMove(let i, let grab):
+            let z = zooms[i]
+            let len = z.end - z.start
+            let lower = i > 0 ? zooms[i - 1].end : 0
+            let upper = i + 1 < zooms.count ? zooms[i + 1].start : duration
+            let start = min(max(t - grab, lower), upper - len)
+            onZoomChange?(i, start, start + len)
+            onSeek?(start)
+        case .zoomStart(let i):
+            let lower = i > 0 ? zooms[i - 1].end : 0
+            let start = min(max(t, lower), zooms[i].end - 0.3)
+            onZoomChange?(i, start, zooms[i].end)
+            onSeek?(start)
+        case .zoomEnd(let i):
+            let upper = i + 1 < zooms.count ? zooms[i + 1].start : duration
+            let end = max(min(t, upper), zooms[i].start + 0.3)
+            onZoomChange?(i, zooms[i].start, end)
+            onSeek?(end)
         case .none:
             break
         }
@@ -782,6 +1032,7 @@ final class TimelineView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         switch drag {
+        case .zoomMove, .zoomStart, .zoomEnd: onZoomEnded?()
         case .trimStart, .trimEnd: onTrimEnded?()
         default: break
         }
@@ -805,5 +1056,119 @@ final class TimelineView: NSView {
             return super.performKeyEquivalent(with: event)
         }
         return onKey?(event) ?? false
+    }
+}
+
+
+/// Rectangle editor drawn over the video while a zoom is selected: drag to move, drag a corner
+/// to resize. The box always keeps the video's aspect ratio. Clicks pass through when hidden.
+final class ZoomOverlayView: NSView {
+    var videoSize = CGSize(width: 16, height: 9) { didSet { needsDisplay = true } }
+    var rect: CGRect? { didSet { needsDisplay = true; window?.invalidateCursorRects(for: self) } }
+    var onBegan: (() -> Void)?
+    var onChange: ((CGRect) -> Void)?
+    var onEnded: (() -> Void)?
+
+    private enum Drag { case move(CGPoint), corner(CGPoint) }   // corner: the fixed opposite corner (normalized)
+    private var drag: Drag?
+
+    override var isFlipped: Bool { true }
+
+    /// Where the video is drawn inside the view (aspect fit).
+    private var videoRect: CGRect {
+        guard videoSize.width > 0, videoSize.height > 0 else { return bounds }
+        let k = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let w = videoSize.width * k, h = videoSize.height * k
+        return CGRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
+    }
+
+    private func toView(_ r: CGRect) -> CGRect {
+        let v = videoRect
+        return CGRect(x: v.minX + r.minX * v.width, y: v.minY + r.minY * v.height, width: r.width * v.width, height: r.height * v.height)
+    }
+
+    private func toNorm(_ p: CGPoint) -> CGPoint {
+        let v = videoRect
+        return CGPoint(x: (p.x - v.minX) / v.width, y: (p.y - v.minY) / v.height)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { rect == nil ? nil : super.hitTest(point) }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let rect else { return }
+        let vr = videoRect, box = toView(rect)
+        let dim = NSBezierPath(rect: vr)
+        dim.append(NSBezierPath(rect: box))
+        dim.windingRule = .evenOdd
+        NSColor.black.withAlphaComponent(0.5).setFill()
+        dim.fill()
+        NSGraphicsContext.saveGraphicsState()
+        Neon.glow(Neon.yellow, radius: 10, alpha: 0.8).set()
+        let border = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
+        border.lineWidth = 2
+        Neon.yellow.setStroke()
+        border.stroke()
+        NSGraphicsContext.restoreGraphicsState()
+        for c in [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY)] {
+            let h = NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12)
+            NSColor.white.setFill()
+            NSBezierPath(ovalIn: h).fill()
+            Neon.yellow.setStroke()
+            let ring = NSBezierPath(ovalIn: h)
+            ring.lineWidth = 2
+            ring.stroke()
+        }
+        let label = String(format: "%.1f×", 1 / max(rect.width, 0.01)) as NSString
+        let attrs: [NSAttributedString.Key: Any] = [.font: Neon.font(12, .bold), .foregroundColor: Neon.ink]
+        let s = label.size(withAttributes: attrs)
+        let pill = NSRect(x: box.minX + 8, y: box.minY + 8, width: s.width + 14, height: s.height + 6)
+        Neon.yellow.setFill()
+        NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+        label.draw(at: NSPoint(x: pill.minX + 7, y: pill.minY + 3), withAttributes: attrs)
+    }
+
+    override func resetCursorRects() {
+        guard let rect else { return }
+        addCursorRect(toView(rect), cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let rect else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        let box = toView(rect)
+        let corners = [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY)]
+        if let i = corners.firstIndex(where: { hypot($0.x - p.x, $0.y - p.y) < 12 }) {
+            let opposite = corners[3 - i]
+            drag = .corner(toNorm(opposite))
+        } else if box.contains(p) {
+            let n = toNorm(p)
+            drag = .move(CGPoint(x: n.x - rect.minX, y: n.y - rect.minY))
+        } else {
+            return
+        }
+        onBegan?()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let rect, let drag else { return }
+        let n = toNorm(convert(event.locationInWindow, from: nil))
+        var r = rect
+        switch drag {
+        case .move(let grab):
+            r.origin = CGPoint(x: min(max(n.x - grab.x, 0), 1 - r.width), y: min(max(n.y - grab.y, 0), 1 - r.height))
+        case .corner(let fixed):
+            // Square in normalized units = same aspect as the video.
+            let side = min(max(max(abs(n.x - fixed.x), abs(n.y - fixed.y)), 0.15), 1)
+            let x0 = n.x < fixed.x ? fixed.x - side : fixed.x
+            let y0 = n.y < fixed.y ? fixed.y - side : fixed.y
+            r = CGRect(x: min(max(x0, 0), 1 - side), y: min(max(y0, 0), 1 - side), width: side, height: side)
+        }
+        self.rect = r
+        onChange?(r)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if drag != nil { onEnded?() }
+        drag = nil
     }
 }

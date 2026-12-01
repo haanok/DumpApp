@@ -184,10 +184,11 @@ final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sen
 /// Video → GIF, shared by the recorder, the video Studio and the GIF editor.
 enum GIFExporter {
     /// Frames sampled from `asset` at `fps`. `maxWidth` 0 keeps the original size.
-    static func frames(from asset: AVAsset, fps: Int, maxWidth: CGFloat) async throws -> [CGImage] {
+    static func frames(from asset: AVAsset, videoComposition: AVVideoComposition? = nil, fps: Int, maxWidth: CGFloat) async throws -> [CGImage] {
         let duration = try await asset.load(.duration).seconds
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
+        gen.videoComposition = videoComposition
         if maxWidth > 0 { gen.maximumSize = CGSize(width: maxWidth, height: maxWidth * 4) }
         let tol = CMTime(value: 1, timescale: 120)
         gen.requestedTimeToleranceBefore = tol
@@ -221,8 +222,9 @@ enum GIFExporter {
     }
 
     /// Asset → GIF file.
-    static func export(_ asset: AVAsset, fps: Int, maxWidth: CGFloat, loopCount: Int = 0, to url: URL) async throws {
-        let frames = try await frames(from: asset, fps: fps, maxWidth: maxWidth)
+    static func export(_ asset: AVAsset, videoComposition: AVVideoComposition? = nil, fps: Int, maxWidth: CGFloat,
+                       loopCount: Int = 0, to url: URL) async throws {
+        let frames = try await frames(from: asset, videoComposition: videoComposition, fps: fps, maxWidth: maxWidth)
         try write(frames, delays: Array(repeating: 1.0 / Double(fps), count: frames.count), loopCount: loopCount, to: url)
     }
 

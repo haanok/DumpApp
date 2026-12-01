@@ -229,11 +229,15 @@ class ToolButton: NSButton {
     private(set) var symbolName: String
     private var hovering = false { didSet { needsDisplay = true } }
 
+    /// Shown in the styled hover tip ("Name (Shortcut)").
+    var tipText: String
+
     init(symbol: String, tip: String, target: AnyObject?, action: Selector?) {
         symbolName = symbol
+        tipText = tip
         super.init(frame: .zero)
         title = ""
-        toolTip = tip
+        setAccessibilityLabel(HoverTip.parse(tip).title)
         self.target = target
         self.action = action
         isBordered = false
@@ -254,12 +258,25 @@ class ToolButton: NSButton {
                                        owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        if !tipText.isEmpty { HoverTip.shared.schedule(for: self, tip: tipText) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        HoverTip.shared.hide()
+    }
 
     override func mouseDown(with event: NSEvent) {
+        HoverTip.shared.hide()
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         super.mouseDown(with: event)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil && hovering { HoverTip.shared.hide() }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     override func draw(_ dirtyRect: NSRect) {

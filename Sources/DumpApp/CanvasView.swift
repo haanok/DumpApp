@@ -511,6 +511,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         case 36, 76:                                   // Return
             ed.confirm()
         case 53:                                       // Esc
+            if ShortcutSheet.dismiss() { return }
             if selection != nil { selection = nil }
             else if ed.selectedAnnotation != nil { ed.select(nil) }
             else { ed.closeAndCopy() }
@@ -532,7 +533,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                   event.modifierFlags.intersection([.command, .control, .option]).isEmpty else {
                 return super.keyDown(with: event)
             }
-            if let n = ch.wholeNumberValue, (1...Neon.palette.count).contains(n) {
+            if ch == "?" || ch == "/" {
+                ed.showShortcuts()
+            } else if let n = ch.wholeNumberValue, (1...Neon.palette.count).contains(n) {
                 ed.selectColor(Neon.palette[n - 1])
             } else if let tool = Tool.allCases.first(where: { $0.key == ch }) {
                 ed.setTool(tool)

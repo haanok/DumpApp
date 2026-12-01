@@ -226,6 +226,7 @@ enum DebugPreview {
     }
 
     private static func render(_ window: NSWindow?, _ name: String, to out: URL) {
+        window?.displayIfNeeded()
         guard let view = window?.contentView else { return }
         view.layoutSubtreeIfNeeded()
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width * 2), pixelsHigh: Int(view.bounds.height * 2),
@@ -282,10 +283,68 @@ enum DebugPreview {
             check(back?.frames.first?.width == 160 && abs((back?.delays.first ?? 0) - 0.5) < 0.011 && back?.loopCount == 1,
                   "GIF save keeps delays and loop, resizes to 160 px")
 
+            // Zoom: mapping across a cut, then pixels of an exported zoomed frame.
+            let zEdit = VideoEdit(segments: [VideoSegment(start: 0, end: 1), VideoSegment(start: 2, end: 3)],
+                                  zooms: [ZoomRegion(start: 0.5, end: 2.5, rect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5))])
+            let pieces = zEdit.outputZooms
+            check(pieces.count == 2 && abs(pieces[0].start - 0.5) < 1e-9 && abs(pieces[0].end - 1) < 1e-9
+                  && abs(pieces[1].start - 1) < 1e-9 && abs(pieces[1].end - 1.5) < 1e-9, "zoom spanning a cut maps to two pieces")
+
+            let zoomEdit = VideoEdit(segments: [VideoSegment(start: 0, end: 3)],
+                                     zooms: [ZoomRegion(start: 1, end: 2.5, rect: CGRect(x: 0, y: 0, width: 0.5, height: 0.5))])
+            let zComp = VideoEditorWindowController.makeComposition(video: track, audio: [], transform: .identity, edit: zoomEdit)!
+            let size = CGSize(width: 640, height: 400)
+            let vc = VideoEditorWindowController.makeVideoComposition(for: zComp, edit: zoomEdit, renderSize: size, transform: .identity,
+                                                                      frameDuration: CMTime(value: 1, timescale: 30))
+            let zoomURL = out.appendingPathComponent("export-zoom.mp4")
+            try? FileManager.default.removeItem(at: zoomURL)
+            try wait { try await VideoEditorWindowController.exportVideo(zComp, videoComposition: vc, to: zoomURL) }
+            func frame(_ url: URL, _ t: Double) throws -> CGImage {
+                try wait {
+                    let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                    gen.requestedTimeToleranceBefore = .zero
+                    gen.requestedTimeToleranceAfter = .zero
+                    return try await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)).image
+                }
+            }
+            /// Mean gray difference after shrinking both images to 64 × 40.
+            func diff(_ a: CGImage, _ b: CGImage) -> Double {
+                func gray(_ img: CGImage) -> [UInt8] {
+                    var px = [UInt8](repeating: 0, count: 64 * 40)
+                    let ctx = CGContext(data: &px, width: 64, height: 40, bitsPerComponent: 8, bytesPerRow: 64,
+                                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)!
+                    ctx.interpolationQuality = .medium
+                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: 64, height: 40))
+                    return px
+                }
+                let ga = gray(a), gb = gray(b)
+                return zip(ga, gb).reduce(0.0) { $0 + abs(Double($1.0) - Double($1.1)) } / Double(ga.count)
+            }
+            let src = try frame(video, 1.75), zoomed = try frame(zoomURL, 1.75), outside = try frame(zoomURL, 0.5)
+            let quarter = src.cropping(to: CGRect(x: 0, y: 0, width: src.width / 2, height: src.height / 2))!
+            let dZoom = diff(zoomed, quarter), dFull = diff(zoomed, src), dOutside = diff(outside, try frame(video, 0.5))
+            try? Storage.pngData(zoomed)?.write(to: out.appendingPathComponent("zoom-frame.png"))
+            try? Storage.pngData(src)?.write(to: out.appendingPathComponent("zoom-source.png"))
+            // Video compression alone gives a baseline difference (dOutside); the zoomed frame must be
+            // about as close to the enlarged quarter as that, and far from the unzoomed frame.
+            check(dZoom < dOutside * 1.5 + 2 && dFull > dZoom * 2,
+                  String(format: "zoomed export shows the top-left quarter (diff %.1f vs full %.1f, outside zoom %.1f)", dZoom, dFull, dOutside))
+
             // Editor windows.
             let studio = VideoEditorWindowController.open(video)
             spin(until: { false }, timeout: 2.5)
+            studio.perform(Selector(("addZoom")))
+            spin(until: { false }, timeout: 0.5)
             render(studio.window, "studio-ui.png", to: out)
+            ShortcutSheet.toggle(.studio, in: studio.window)
+            if let sheet = studio.window?.childWindows?.last { render(sheet, "shortcuts-studio.png", to: out) }
+            ShortcutSheet.dismiss()
+            if let anyButton = studio.window?.contentView?.allSubviews.compactMap({ $0 as? ToolButton }).first(where: { $0.tipText.contains("Split") }) {
+                HoverTip.shared.schedule(for: anyButton, tip: anyButton.tipText)
+                spin(until: { HoverTip.shared.currentPanel != nil }, timeout: 2)
+                render(HoverTip.shared.currentPanel, "hover-tip.png", to: out)
+                HoverTip.shared.hide()
+            }
             studio.window?.close()
             if let gifEditor = GIFEditorWindowController.open(gifURL) {
                 spin(until: { false }, timeout: 0.6)
@@ -298,5 +357,9 @@ enum DebugPreview {
             print("media: FAILED with \(error.localizedDescription)")
         }
     }
+}
+
+extension NSView {
+    var allSubviews: [NSView] { subviews + subviews.flatMap(\.allSubviews) }
 }
 #endif

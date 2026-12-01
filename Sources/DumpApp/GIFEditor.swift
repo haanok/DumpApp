@@ -171,6 +171,7 @@ final class GIFEditorWindowController: NSWindowController, NSWindowDelegate {
             tool("doc.on.doc", "Copy GIF", #selector(copyGIF)),
             FloatingPill.divider(vertical: false),
             tool("folder", "Show in Finder", #selector(reveal)),
+            tool("keyboard", "Keyboard shortcuts (?)", #selector(showShortcuts)),
         ])
         actions.radius = 20
 
@@ -416,6 +417,7 @@ final class GIFEditorWindowController: NSWindowController, NSWindowDelegate {
         case ([.command], "a"): selection = Set(doc.frames.indices); refresh()
         case ([.command], "w"): window?.performClose(nil)
         case ([], " "): togglePlay()
+        case ([], "?"), ([.shift], "?"), ([.shift], "/"): showShortcuts()
         default:
             switch event.keyCode {
             case 51, 117: deleteFrames()
@@ -427,7 +429,7 @@ final class GIFEditorWindowController: NSWindowController, NSWindowDelegate {
                 if mods.contains(.shift) { selection.insert(current) } else { selection = [current] }
                 refresh()
                 strip.scrollToCurrent()
-            case 53: selection = []; refresh()
+            case 53: if !ShortcutSheet.dismiss() { selection = []; refresh() }
             default: return false
             }
         }
@@ -473,6 +475,8 @@ final class GIFEditorWindowController: NSWindowController, NSWindowDelegate {
             NSAlert(error: error).runModal()
         }
     }
+
+    @objc private func showShortcuts() { ShortcutSheet.toggle(.gif, in: window) }
 
     @objc private func reveal() {
         if FileManager.default.fileExists(atPath: fileURL.path) {
